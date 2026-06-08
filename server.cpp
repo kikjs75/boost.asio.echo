@@ -13,12 +13,14 @@ using boost::asio::ip::tcp;
 // ─────────────────────────────────────
 // MemoryPool: 고정 크기 블록 재사용
 // ─────────────────────────────────────
-template<std::size_t BLOCK_SIZE, std::size_t BLOCK_COUNT>
 class MemoryPool {
 public:
-    MemoryPool() {
-        for (std::size_t i = 0; i < BLOCK_COUNT; i++) {
-            free_list_.push(&pool_[i * BLOCK_SIZE]);
+    MemoryPool(std::size_t block_size, std::size_t block_count)
+        : block_size_(block_size)
+        , storage_(block_size * block_count)
+    {
+        for (std::size_t i = 0; i < block_count; i++) {
+            free_list_.push(storage_.data() + i * block_size);
         }
     }
 
@@ -38,7 +40,8 @@ public:
     }
 
 private:
-    alignas(std::max_align_t) char pool_[BLOCK_SIZE * BLOCK_COUNT];
+    std::size_t block_size_;
+    std::vector<char> storage_;
     std::stack<void*> free_list_;
     std::mutex mutex_;
 };
@@ -132,9 +135,11 @@ private:
     CloseCallback on_close_;
     static const int max_length = 1024;
     char data_[max_length];
+
+    static MemoryPool pool_;
 };
 
-MemoryPool<sizeof(Session), Session::MAX_SESSIONS> Session::pool_;
+MemoryPool Session::pool_{sizeof(Session), Session::MAX_SESSIONS};
 
 // ─────────────────────────────────────
 // Server: 연결만 받고 Session에 위임
