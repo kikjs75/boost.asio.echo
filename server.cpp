@@ -3,10 +3,45 @@
 #include <vector>
 #include <set>
 #include <mutex>
+#include <stack>
+#include <stdexcept>
 #include <functional>
 #include <boost/asio.hpp>
 
 using boost::asio::ip::tcp;
+
+// ─────────────────────────────────────
+// MemoryPool: 고정 크기 블록 재사용
+// ─────────────────────────────────────
+template<std::size_t BLOCK_SIZE, std::size_t BLOCK_COUNT>
+class MemoryPool {
+public:
+    MemoryPool() {
+        for (std::size_t i = 0; i < BLOCK_COUNT; i++) {
+            free_list_.push(&pool_[i * BLOCK_SIZE]);
+        }
+    }
+
+    void* allocate() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (free_list_.empty()) {
+            throw std::bad_alloc();
+        }
+        auto ptr = free_list_.top();
+        free_list_.pop();
+        return ptr;
+    }
+
+    void deallocate(void* ptr) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        free_list_.push(ptr);
+    }
+
+private:
+    alignas(std::max_align_t) char pool_[BLOCK_SIZE * BLOCK_COUNT];
+    std::stack<void*> free_list_;
+    std::mutex mutex_;
+};
 
 // ─────────────────────────────────────
 // Session: 클라이언트 1명 담당
@@ -14,6 +49,16 @@ using boost::asio::ip::tcp;
 class Session : public std::enable_shared_from_this<Session> {
 public:
     using CloseCallback = std::function<void(std::shared_ptr<Session>)>;
+
+    static constexpr std::size_t MAX_SESSIONS = 100;
+
+    static void* operator new(std::size_t) {
+        return pool_.allocate();
+    }
+
+    static void operator delete(void* ptr) noexcept {
+        pool_.deallocate(ptr);
+    }
 
     Session(tcp::socket socket, boost::asio::io_context& io, CloseCallback on_close)
         : socket_(std::move(socket))
@@ -46,11 +91,9 @@ private:
                                   << std::string(data_, length) << std::endl;
                         do_write(length);
                     } else {
-                        // [개선 2] 에러 종류 구분
                         if (ec == boost::asio::error::eof) {
                             std::cout << "[서버] 클라이언트 정상 종료" << std::endl;
                         } else if (ec == boost::asio::error::operation_aborted) {
-                            // stop()에서 cancel() 호출로 인한 취소 → 이미 처리 중
                             return;
                         } else {
                             std::cout << "[서버] read 에러: " << ec.message() << std::endl;
@@ -73,7 +116,6 @@ private:
                     if (!ec) {
                         do_read();
                     } else {
-                        // [개선 1] 에러 시 on_close_ 호출로 세션 목록에서 제거
                         if (ec == boost::asio::error::operation_aborted) {
                             return;
                         }
@@ -92,10 +134,11 @@ private:
     char data_[max_length];
 };
 
+MemoryPool<sizeof(Session), Session::MAX_SESSIONS> Session::pool_;
+
 // ─────────────────────────────────────
 // Server: 연결만 받고 Session에 위임
 // ─────────────────────────────────────
-// [개선 3] enable_shared_from_this 추가 → weak_ptr 캡처 가능
 class Server : public std::enable_shared_from_this<Server> {
 public:
     Server(boost::asio::io_context& io, short port)
@@ -122,15 +165,14 @@ private:
                 if (!ec) {
                     std::cout << "[서버] 새 클라이언트 연결!" << std::endl;
 
-                    auto session = std::make_shared<Session>(
+                    auto session = std::shared_ptr<Session>(new Session(
                         std::move(socket), io_,
-                        // [개선 3] raw this 대신 weak_ptr 캡처 → 댕글링 포인터 방지
                         [weak_self](std::shared_ptr<Session> s) {
                             if (auto self = weak_self.lock()) {
                                 self->remove_session(s);
                             }
                         }
-                    );
+                    ));
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         sessions_.insert(session);
@@ -159,7 +201,6 @@ private:
 int main() {
     boost::asio::io_context io;
 
-    // [개선 3] shared_ptr로 생성해야 weak_from_this() 동작
     auto server = std::make_shared<Server>(io, 8080);
     server->start();
     std::cout << "[서버] 시작: localhost:8080" << std::endl;
