@@ -24,6 +24,7 @@ public:
         boost::asio::post(strand_, [self = shared_from_this()]() {
             self->socket_.cancel();   // 대기 중인 작업 취소
             self->socket_.close();    // 소켓 닫기
+            std::cout << "[서버] 안전한 종료" << std::endl;
         });
     }
 
@@ -114,14 +115,19 @@ int main() {
     Server server(io, 8080);
     std::cout << "[서버] 시작: localhost:8080" << std::endl;
 
-    // 멀티코어 활용: CPU 코어 수만큼 스레드 생성
+    boost::asio::signal_set signals(io, SIGINT, SIGTERM);
+    signals.async_wait([&io](auto, auto) {
+        std::cout << "\n[서버] 종료 중..." << std::endl;
+        io.stop();
+    });
+
     int thread_count = std::thread::hardware_concurrency();
     std::cout << "[서버] 스레드 수: " << thread_count << std::endl;
 
     std::vector<std::thread> threads;
     for (int i = 0; i < thread_count; i++) {
         threads.emplace_back([&io]() {
-            io.run();  // 여러 스레드가 동시에 run()
+            io.run();
         });
     }
 
@@ -129,6 +135,7 @@ int main() {
         t.join();
     }
 
+    std::cout << "[서버] 종료 완료" << std::endl;
     return 0;
 }//
 // Created by jinsu.kim on 26. 6. 8..
