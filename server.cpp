@@ -205,15 +205,17 @@ private:
 // ─────────────────────────────────────
 int main() {
     boost::asio::io_context io;
+    auto work = boost::asio::make_work_guard(io);
 
     auto server = std::make_shared<Server>(io, 8080);
     server->start();
     std::cout << "[서버] 시작: localhost:8080" << std::endl;
 
     boost::asio::signal_set signals(io, SIGINT, SIGTERM);
-    signals.async_wait([&io, server](auto, auto) {
+    signals.async_wait([&io, &work, server](auto, auto) {
         std::cout << "\n[서버] 종료 중..." << std::endl;
         server->stop_all();
+        work.reset();
         io.stop();
     });
 
