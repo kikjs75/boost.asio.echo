@@ -55,7 +55,21 @@ public:
 
     static constexpr std::size_t MAX_SESSIONS = 100;
 
+    /*
+        new Session() 호출 시 C++이 자동으로 sizeof(Session) 값을 size에 넣어서 호출해줘요.
+        근데 이 코드에서는 풀에서 꺼내쓰니까 size 파라미터를 무시하고 있어요.
+
+        >> Java 비유
+            Java의 int 는 항상 32비트인데,
+            C++의 int 는 플랫폼마다 크기가 달라요.
+            std::size_t는 "이 플랫폼에서 메모리 크기 표현에 딱 맞는 타입" 을 보장해줘요.
+
+            플랫폼    std::size_t
+            32비트    4바이트 (uint32)
+            64비트    8바이트 (uint64)
+     */
     static void* operator new(std::size_t) {
+        //                        ↑ "몇 바이트 할당할지" 전달받는 파라미터
         return pool_.allocate();
     }
 
@@ -77,7 +91,7 @@ public:
         boost::asio::post(strand_, [self = shared_from_this()]() {
             self->socket_.cancel();
             self->socket_.close();
-            std::cout << "[서버] 안전한 종료" << std::endl;
+            std::cout << "[세션] 클라이언트 연결 종료" << std::endl;
         });
     }
 
@@ -169,7 +183,7 @@ private:
             [this, weak_self = weak_from_this()](boost::system::error_code ec, tcp::socket socket) {
                 if (!ec) {
                     std::cout << "[서버] 새 클라이언트 연결!" << std::endl;
-
+                    //     using CloseCallback = std::function<void(std::shared_ptr<Session>)>;
                     auto session = std::shared_ptr<Session>(new Session(
                         std::move(socket), io_,
                         [weak_self](std::shared_ptr<Session> s) {
